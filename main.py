@@ -9,4 +9,3 @@ def health_check():
         "application" : "paysplit"
     }
     
-    

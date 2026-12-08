@@ -1,11 +1,3 @@
-from fastapi import FastAPI
+from app.main import app
 
-app = FastAPI()
-
-@app.get("/health")
-def health_check():
-    return {
-        "status" : "healthy",
-        "application" : "paysplit"
-    }
-    
+__all__ = ["app"]

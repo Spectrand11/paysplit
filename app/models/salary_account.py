@@ -12,16 +12,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.salary import (
     SALARY_ACCOUNT_STATUS_VALUES,
     SalaryAccountStatus,
 )
 from app.domain.wallets import CURRENCY_VALUES, Currency
-
-
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
 
 
 class SalaryAccount(Base):
@@ -39,11 +35,11 @@ class SalaryAccount(Base):
             name="uq_salary_accounts_provider_account_number",
         ),
         CheckConstraint(
-            f"status IN ({_sql_string_list(SALARY_ACCOUNT_STATUS_VALUES)})",
+            f"status IN ({sql_string_list(SALARY_ACCOUNT_STATUS_VALUES)})",
             name="status_valid",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         CheckConstraint(

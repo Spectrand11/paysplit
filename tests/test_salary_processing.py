@@ -1,47 +1,52 @@
+import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.security import create_access_token, hash_password
 from app.domain.salary import (
     LedgerDirection,
     NormalBalance,
+    SalaryPaymentStatus,
     TransferResultStatus,
 )
 from app.models.beneficiary_transfer import BeneficiaryTransfer
 from app.models.ledger import Journal, LedgerAccount, LedgerEntry
 from app.models.salary_account import SalaryAccount
+from app.models.salary_payment import SalaryPayment
 from app.models.split_execution import SplitExecution
 from app.models.user import User
-from app.providers.salary_accounts import FailingSalaryAccountProvider
+from app.providers.salary_accounts import (
+    FailingSalaryAccountProvider,
+    FakeSalaryAccountProvider,
+)
 from app.providers.transfers import FakeBeneficiaryTransferProvider
+from app.schemas.salary_payments import SalaryPaymentCreate
 from app.services.ledger import wallet_balance
+from app.services.salary_accounts import (
+    provision_salary_account as provision_salary_account_service,
+)
+from app.services.salary_payments import create_salary_payment
+from app.services.split_executions import execute_manual
+from tests.factories import create_user
 
-PASSWORD = "correct horse battery staple"
-
-
-def create_user(db_session, email: str) -> tuple[User, dict[str, str]]:
-    user = User(
-        email=email,
-        password_hash=hash_password(PASSWORD),
-        full_name="Salary User",
-    )
-    db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
-    token, _ = create_access_token(user.id)
-    return user, {"Authorization": f"Bearer {token}"}
-
-
-@pytest.fixture
-def api(client, db_session, override_database):
-    override_database(db_session)
-    return client
+PROVIDER_HEADERS = {
+    "X-PaySplit-Provider-Token": os.environ[
+        "SALARY_PAYMENT_SIMULATION_TOKEN"
+    ]
+}
 
 
 @pytest.fixture
 def salary_user(db_session):
-    return create_user(db_session, "salary.user@example.com")
+    return create_user(
+        db_session,
+        "salary.user@example.com",
+        "Salary User",
+    )
 
 
 def provision_salary_account(api, headers):
@@ -51,8 +56,14 @@ def provision_salary_account(api, headers):
 
 
 def create_payment(api, headers, **overrides):
+    account_response = api.get("/salary-accounts", headers=headers)
     payload = {
         "provider": "fake",
+        "salary_account_number": (
+            account_response.json()["account_number"]
+            if account_response.status_code == 200
+            else "0000000000"
+        ),
         "provider_transaction_reference": f"tx-{uuid.uuid4()}",
         "provider_event_id": f"evt-{uuid.uuid4()}",
         "amount": 100_000,
@@ -60,7 +71,11 @@ def create_payment(api, headers, **overrides):
         "expected_salary_day": 25,
     }
     payload.update(overrides)
-    return api.post("/salary-payments", json=payload, headers=headers)
+    return api.post(
+        "/provider/salary-payments/events",
+        json=payload,
+        headers=PROVIDER_HEADERS,
+    )
 
 
 def create_wallet(api, headers, name="Salary wallet", category="savings"):
@@ -93,10 +108,6 @@ def create_rule(api, headers, **payload):
     return response.json()
 
 
-def confirm_payment(api, headers, payment_id):
-    return api.post(f"/salary-payments/{payment_id}/confirm", headers=headers)
-
-
 def test_provision_salary_account_and_retrieve(salary_user, api):
     _, headers = salary_user
 
@@ -112,8 +123,8 @@ def test_provision_salary_account_and_retrieve(salary_user, api):
     assert api.get("/salary-accounts/me", headers=headers).json() == body
 
     duplicate = api.post("/salary-accounts", headers=headers)
-    assert duplicate.status_code == 409
-    assert duplicate.json()["error"]["code"] == "salary_account_exists"
+    assert duplicate.status_code == 200
+    assert duplicate.json()["id"] == body["id"]
 
 
 def test_salary_account_provisioning_failure(client, db_session, override_database):
@@ -131,31 +142,21 @@ def test_salary_account_provisioning_failure(client, db_session, override_databa
     assert db_session.scalar(select(func.count()).select_from(SalaryAccount)) == 0
 
 
-def test_create_and_confirm_payment_without_rules(api, db_session, salary_user):
-    user, headers = salary_user
+def test_verified_provider_event_confirms_payment_without_rules(
+    api,
+    db_session,
+    salary_user,
+):
+    _, headers = salary_user
     provision_salary_account(api, headers)
 
     response = create_payment(api, headers)
-    assert response.status_code == 201, response.json()
-    payment = response.json()
-    assert payment["status"] == "pending"
+    assert response.status_code == 200, response.json()
+    body = response.json()
+    payment = body["payment"]
+    assert payment["status"] == "confirmed"
+    assert payment["confirmed_at"]
     assert payment["amount"] == 100_000
-
-    duplicate = create_payment(
-        api,
-        headers,
-        provider_transaction_reference=payment[
-            "provider_transaction_reference"
-        ],
-    )
-    assert duplicate.status_code == 409
-    assert duplicate.json()["error"]["code"] == "duplicate_salary_payment"
-
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
-    body = confirmed.json()
-    assert body["payment"]["status"] == "confirmed"
-    assert body["payment"]["confirmed_at"]
     assert body["execution"]["status"] == "completed"
     assert body["execution"]["allocated_total"] == 0
     assert body["execution"]["remainder_amount"] == 100_000
@@ -165,8 +166,16 @@ def test_create_and_confirm_payment_without_rules(api, db_session, salary_user):
     assert journal.total_debit == journal.total_credit == 100_000
     assert journal.reference_type == "salary_payment"
 
-    repeated = confirm_payment(api, headers, payment["id"])
-    assert repeated.status_code == 200
+    duplicate = create_payment(
+        api,
+        headers,
+        provider_transaction_reference=payment[
+            "provider_transaction_reference"
+        ],
+        provider_event_id=payment["provider_event_id"],
+    )
+    assert duplicate.status_code == 200, duplicate.json()
+    assert duplicate.json()["payment"]["id"] == payment["id"]
     assert (
         db_session.scalar(
             select(func.count()).select_from(SplitExecution)
@@ -176,6 +185,99 @@ def test_create_and_confirm_payment_without_rules(api, db_session, salary_user):
     assert (
         db_session.scalar(select(func.count()).select_from(Journal))
         == 1
+    )
+
+
+def test_provider_transaction_replay_with_new_event_id_is_rejected(
+    api,
+    db_session,
+    salary_user,
+):
+    _, headers = salary_user
+    provision_salary_account(api, headers)
+
+    first = create_payment(api, headers)
+    assert first.status_code == 200, first.json()
+    payment = first.json()["payment"]
+
+    replay = create_payment(
+        api,
+        headers,
+        provider_transaction_reference=payment[
+            "provider_transaction_reference"
+        ],
+        provider_event_id=f"replay-{uuid.uuid4()}",
+    )
+
+    assert replay.status_code == 409
+    assert replay.json()["error"]["code"] == "salary_payment_event_conflict"
+    assert (
+        db_session.scalar(select(func.count()).select_from(SalaryPayment))
+        == 1
+    )
+    assert (
+        db_session.scalar(select(func.count()).select_from(Journal))
+        == 1
+    )
+    assert (
+        db_session.scalar(select(func.count()).select_from(SplitExecution))
+        == 1
+    )
+
+
+def test_provider_event_cannot_confirm_failed_payment(
+    api,
+    db_session,
+    salary_user,
+):
+    user, headers = salary_user
+    provision_salary_account(api, headers)
+    account = api.get("/salary-accounts", headers=headers).json()
+
+    payment = create_salary_payment(
+        db_session,
+        user.id,
+        SalaryPaymentCreate(
+            provider="fake",
+            provider_transaction_reference=f"tx-pending-{uuid.uuid4()}",
+            provider_event_id=f"evt-pending-{uuid.uuid4()}",
+            amount=100_000,
+            currency="NGN",
+            expected_salary_day=25,
+        ),
+    )
+    payment.status = SalaryPaymentStatus.FAILED.value
+    db_session.commit()
+
+    response = api.post(
+        "/provider/salary-payments/events",
+        json={
+            "provider": "fake",
+            "salary_account_number": account["account_number"],
+            "provider_transaction_reference": (
+                payment.provider_transaction_reference
+            ),
+            "provider_event_id": payment.provider_event_id,
+            "amount": payment.amount,
+            "currency": payment.currency,
+            "expected_salary_day": payment.expected_salary_day,
+        },
+        headers={
+            "X-PaySplit-Provider-Token": os.environ[
+                "SALARY_PAYMENT_SIMULATION_TOKEN"
+            ]
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "invalid_salary_payment_transition"
+    assert (
+        db_session.scalar(select(func.count()).select_from(Journal))
+        == 0
+    )
+    assert (
+        db_session.scalar(select(func.count()).select_from(SplitExecution))
+        == 0
     )
 
 
@@ -204,11 +306,11 @@ def test_automatic_wallet_split_uses_priority_and_original_amount(
         percentage="50.00",
         priority=1,
     )
-    payment = create_payment(api, headers).json()
-
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
-    execution = confirmed.json()["execution"]
+    response = create_payment(api, headers)
+    assert response.status_code == 200, response.json()
+    body = response.json()
+    payment = body["payment"]
+    execution = body["execution"]
     assert execution["status"] == "completed"
     assert execution["proposed_total"] == 70_000
     assert execution["allocated_total"] == 70_000
@@ -299,11 +401,9 @@ def test_fixed_insufficient_and_percentage_cap(api, db_session, salary_user):
         percentage="50.00",
         priority=2,
     )
-    payment = create_payment(api, headers, amount=50_000).json()
-
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
-    execution = confirmed.json()["execution"]
+    response = create_payment(api, headers, amount=50_000)
+    assert response.status_code == 200, response.json()
+    execution = response.json()["execution"]
 
     assert execution["status"] == "partially_completed"
     assert execution["proposed_total"] == 85_000
@@ -346,11 +446,9 @@ def test_successful_beneficiary_transfer_settles_clearing_account(
         percentage="100.00",
         priority=1,
     )
-    payment = create_payment(api, headers).json()
-
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
-    execution = confirmed.json()["execution"]
+    response = create_payment(api, headers)
+    assert response.status_code == 200, response.json()
+    execution = response.json()["execution"]
     assert execution["status"] == "completed"
     assert execution["allocated_total"] == 100_000
     assert execution["remainder_amount"] == 0
@@ -392,8 +490,6 @@ def test_failed_beneficiary_transfer_releases_reserved_funds(
         percentage="100.00",
         priority=1,
     )
-    payment = create_payment(api, headers).json()
-
     from app.providers.transfers import get_beneficiary_transfer_provider
 
     api.app.dependency_overrides[get_beneficiary_transfer_provider] = (
@@ -401,9 +497,9 @@ def test_failed_beneficiary_transfer_releases_reserved_funds(
             [TransferResultStatus.FAILED]
         )
     )
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
-    execution = confirmed.json()["execution"]
+    response = create_payment(api, headers)
+    assert response.status_code == 200, response.json()
+    execution = response.json()["execution"]
     assert execution["status"] == "failed"
     assert execution["allocated_total"] == 0
     assert execution["remainder_amount"] == 100_000
@@ -442,13 +538,12 @@ def test_uncertain_transfer_reconciliation_success_and_failure(
 
     from app.providers.transfers import get_beneficiary_transfer_provider
 
-    first_payment = create_payment(api, headers, amount=60_000).json()
     api.app.dependency_overrides[get_beneficiary_transfer_provider] = (
         lambda: FakeBeneficiaryTransferProvider(
             [TransferResultStatus.UNCERTAIN]
         )
     )
-    first = confirm_payment(api, headers, first_payment["id"])
+    first = create_payment(api, headers, amount=60_000)
     assert first.status_code == 200, first.json()
     first_execution = first.json()["execution"]
     assert first_execution["status"] == "partially_completed"
@@ -476,13 +571,12 @@ def test_uncertain_transfer_reconciliation_success_and_failure(
         db_session, f"salary:{salary_account.id}:NGN"
     ) == 0
 
-    second_payment = create_payment(api, headers, amount=40_000).json()
     api.app.dependency_overrides[get_beneficiary_transfer_provider] = (
         lambda: FakeBeneficiaryTransferProvider(
             [TransferResultStatus.UNCERTAIN]
         )
     )
-    second = confirm_payment(api, headers, second_payment["id"])
+    second = create_payment(api, headers, amount=40_000)
     assert second.status_code == 200, second.json()
 
     api.app.dependency_overrides[get_beneficiary_transfer_provider] = (
@@ -523,9 +617,9 @@ def test_manual_preview_execution_and_idempotency(
         percentage="40.00",
         priority=1,
     )
-    payment = create_payment(api, headers).json()
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
+    response = create_payment(api, headers)
+    assert response.status_code == 200, response.json()
+    payment = response.json()["payment"]
     assert wallet_balance(db_session, uuid.UUID(wallet["id"]), "NGN") == 40_000
 
     execution_count = db_session.scalar(
@@ -598,11 +692,10 @@ def test_inactive_destination_is_skipped_without_side_effects(
         priority=1,
     )
     assert api.delete(f"/wallets/{wallet['id']}", headers=headers).status_code == 204
-    payment = create_payment(api, headers).json()
-
-    confirmed = confirm_payment(api, headers, payment["id"])
-    assert confirmed.status_code == 200, confirmed.json()
-    execution = confirmed.json()["execution"]
+    response = create_payment(api, headers)
+    assert response.status_code == 200, response.json()
+    payment = response.json()["payment"]
+    execution = response.json()["execution"]
     assert execution["status"] == "failed"
     assert execution["allocated_total"] == 0
     assert execution["remainder_amount"] == 100_000
@@ -639,7 +732,6 @@ def test_salary_processing_validation_and_ownership(
     for method, path in (
         ("post", "/salary-accounts"),
         ("get", "/salary-accounts"),
-        ("post", "/salary-payments"),
         ("get", "/salary-payments"),
         ("get", "/split-executions"),
         ("post", "/beneficiary-transfers/reconcile"),
@@ -649,23 +741,27 @@ def test_salary_processing_validation_and_ownership(
 
     missing = create_payment(api, headers)
     assert missing.status_code == 422
-    assert missing.json()["error"]["code"] == "invalid_salary_payment"
+    assert missing.json()["error"]["code"] == "invalid_salary_payment_event"
 
     provision_salary_account(api, headers)
     mismatch = create_payment(api, headers, provider="other")
     assert mismatch.status_code == 422
-    assert mismatch.json()["error"]["code"] == "invalid_salary_payment"
+    assert mismatch.json()["error"]["code"] == "invalid_salary_payment_event"
 
     invalid = create_payment(api, headers, amount=0, currency="USD")
     assert invalid.status_code == 422
 
-    payment = create_payment(api, headers).json()
+    payment = create_payment(api, headers).json()["payment"]
     same_event = create_payment(
         api,
         headers,
         provider_event_id=payment["provider_event_id"],
     )
     assert same_event.status_code == 409
+    assert (
+        same_event.json()["error"]["code"]
+        == "salary_payment_event_conflict"
+    )
 
     assert (
         api.get(
@@ -683,14 +779,27 @@ def test_salary_processing_validation_and_ownership(
     )
     assert (
         api.post(
-            f"/salary-payments/{payment['id']}/confirm",
+            f"/salary-payments/{payment['id']}/split-executions",
+            json={"idempotency_key": "other-user-key"},
             headers=other_headers,
         ).status_code
         == 404
     )
 
+    pending = create_salary_payment(
+        db_session,
+        user.id,
+        SalaryPaymentCreate(
+            provider="fake",
+            provider_transaction_reference=f"tx-pending-{uuid.uuid4()}",
+            provider_event_id=f"evt-pending-{uuid.uuid4()}",
+            amount=1_000,
+            currency="NGN",
+            expected_salary_day=25,
+        ),
+    )
     pending_preview = api.get(
-        f"/salary-payments/{payment['id']}/split-preview",
+        f"/salary-payments/{pending.id}/split-preview",
         headers=headers,
     )
     assert pending_preview.status_code == 422
@@ -699,4 +808,322 @@ def test_salary_processing_validation_and_ownership(
         == "invalid_split_execution"
     )
 
-    assert api.get("/split-executions", headers=headers).json() == []
+    executions = api.get("/split-executions", headers=headers).json()
+    assert len(executions) == 1
+    assert executions[0]["salary_payment_id"] == payment["id"]
+
+
+def _session_factory(db_session: Session):
+    return sessionmaker(
+        bind=db_session.get_bind(),
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+        class_=Session,
+    )
+
+
+def test_user_cannot_create_or_confirm_salary_payments(
+    api,
+    db_session,
+    salary_user,
+):
+    _, headers = salary_user
+    provision_salary_account(api, headers)
+
+    fabricated = api.post(
+        "/salary-payments",
+        json={
+            "provider": "fake",
+            "provider_transaction_reference": f"tx-{uuid.uuid4()}",
+            "provider_event_id": f"evt-{uuid.uuid4()}",
+            "amount": 1_000_000,
+            "currency": "NGN",
+            "expected_salary_day": 25,
+        },
+        headers=headers,
+    )
+    assert fabricated.status_code in {404, 405}
+    assert (
+        db_session.scalar(select(func.count()).select_from(Journal))
+        == 0
+    )
+
+    payment = create_payment(api, headers).json()["payment"]
+    journal_count = db_session.scalar(
+        select(func.count()).select_from(Journal)
+    )
+    execution_count = db_session.scalar(
+        select(func.count()).select_from(SplitExecution)
+    )
+
+    untrusted_confirmation = api.post(
+        f"/salary-payments/{payment['id']}/confirm",
+        headers=headers,
+    )
+    assert untrusted_confirmation.status_code in {404, 405}
+    assert (
+        db_session.scalar(select(func.count()).select_from(Journal))
+        == journal_count
+    )
+    assert (
+        db_session.scalar(
+            select(func.count()).select_from(SplitExecution)
+        )
+        == execution_count
+    )
+
+
+def test_untrusted_provider_event_cannot_post_or_split(
+    api,
+    db_session,
+    salary_user,
+):
+    _, headers = salary_user
+    provision_salary_account(api, headers)
+    wallet = create_wallet(api, headers)
+    create_rule(
+        api,
+        headers,
+        wallet_id=wallet["id"],
+        allocation_type="percentage",
+        percentage="100.00",
+        priority=1,
+    )
+    account = api.get("/salary-accounts", headers=headers).json()
+    payload = {
+        "provider": "fake",
+        "salary_account_number": account["account_number"],
+        "provider_transaction_reference": f"tx-{uuid.uuid4()}",
+        "provider_event_id": f"evt-{uuid.uuid4()}",
+        "amount": 100_000,
+        "currency": "NGN",
+        "expected_salary_day": 25,
+    }
+
+    missing_token = api.post(
+        "/provider/salary-payments/events",
+        json=payload,
+        headers=headers,
+    )
+    assert missing_token.status_code == 401
+    assert (
+        missing_token.json()["error"]["code"]
+        == "invalid_provider_event_signature"
+    )
+
+    invalid_token = api.post(
+        "/provider/salary-payments/events",
+        json=payload,
+        headers={"X-PaySplit-Provider-Token": "not-the-token"},
+    )
+    assert invalid_token.status_code == 401
+
+    assert (
+        db_session.scalar(select(func.count()).select_from(Journal))
+        == 0
+    )
+    assert (
+        db_session.scalar(
+            select(func.count()).select_from(SplitExecution)
+        )
+        == 0
+    )
+    assert wallet_balance(db_session, uuid.UUID(wallet["id"]), "NGN") == 0
+
+
+def test_manual_idempotency_key_conflicts_with_another_payment(
+    api,
+    db_session,
+    salary_user,
+):
+    _, headers = salary_user
+    provision_salary_account(api, headers)
+    first_payment = create_payment(api, headers).json()["payment"]
+    second_payment = create_payment(api, headers).json()["payment"]
+
+    wallet = create_wallet(api, headers)
+    create_rule(
+        api,
+        headers,
+        wallet_id=wallet["id"],
+        allocation_type="percentage",
+        percentage="50.00",
+        priority=1,
+    )
+
+    first = api.post(
+        f"/salary-payments/{first_payment['id']}/split-executions",
+        json={"idempotency_key": "shared-key"},
+        headers=headers,
+    )
+    assert first.status_code == 201, first.json()
+    first_id = first.json()["id"]
+    first_balance = wallet_balance(
+        db_session,
+        uuid.UUID(wallet["id"]),
+        "NGN",
+    )
+    assert first_balance == 50_000
+
+    repeated = api.post(
+        f"/salary-payments/{first_payment['id']}/split-executions",
+        json={"idempotency_key": "shared-key"},
+        headers=headers,
+    )
+    assert repeated.status_code == 201
+    assert repeated.json()["id"] == first_id
+
+    conflict = api.post(
+        f"/salary-payments/{second_payment['id']}/split-executions",
+        json={"idempotency_key": "shared-key"},
+        headers=headers,
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "idempotency_key_conflict"
+    assert (
+        wallet_balance(db_session, uuid.UUID(wallet["id"]), "NGN")
+        == first_balance
+    )
+
+
+def test_concurrent_manual_execution_same_key_is_idempotent(
+    api,
+    db_session,
+    salary_user,
+):
+    user, headers = salary_user
+    provision_salary_account(api, headers)
+    payment = create_payment(api, headers).json()["payment"]
+
+    wallet = create_wallet(api, headers)
+    create_rule(
+        api,
+        headers,
+        wallet_id=wallet["id"],
+        allocation_type="percentage",
+        percentage="50.00",
+        priority=1,
+    )
+
+    factory = _session_factory(db_session)
+    barrier = Barrier(2)
+
+    def run_manual() -> uuid.UUID:
+        session = factory()
+        try:
+            barrier.wait()
+            execution = execute_manual(
+                session,
+                user.id,
+                uuid.UUID(payment["id"]),
+                "concurrent-key",
+                FakeBeneficiaryTransferProvider(),
+            )
+            return execution.id
+        finally:
+            session.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(run_manual) for _ in range(2)]
+        execution_ids = [future.result() for future in futures]
+
+    assert len(set(execution_ids)) == 1
+    assert wallet_balance(db_session, uuid.UUID(wallet["id"]), "NGN") == 50_000
+    manual_count = db_session.scalar(
+        select(func.count())
+        .select_from(SplitExecution)
+        .where(
+            SplitExecution.salary_payment_id == uuid.UUID(payment["id"]),
+            SplitExecution.trigger_type == "manual",
+        )
+    )
+    assert manual_count == 1
+
+
+def test_different_users_can_provision_accounts(api, db_session):
+    _, first_headers = create_user(db_session, "provision.one@example.com")
+    _, second_headers = create_user(db_session, "provision.two@example.com")
+
+    first = provision_salary_account(api, first_headers)
+    second = provision_salary_account(api, second_headers)
+
+    assert first["id"] != second["id"]
+    assert first["status"] == second["status"] == "active"
+    assert (
+        db_session.scalar(select(func.count()).select_from(SalaryAccount))
+        == 2
+    )
+
+
+def _run_provisioning(
+    factory,
+    user_id: uuid.UUID,
+    barrier: Barrier,
+) -> tuple[uuid.UUID, bool]:
+    session = factory()
+    try:
+        barrier.wait()
+        user = session.get(User, user_id)
+        assert user is not None
+        account, created = provision_salary_account_service(
+            session,
+            user,
+            FakeSalaryAccountProvider(),
+        )
+        return account.id, created
+    finally:
+        session.close()
+
+
+def test_concurrent_provisioning_for_different_users_does_not_collide(
+    db_session,
+):
+    first_user, _ = create_user(db_session, "concurrent.one@example.com")
+    second_user, _ = create_user(db_session, "concurrent.two@example.com")
+    factory = _session_factory(db_session)
+    barrier = Barrier(2)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(
+                _run_provisioning,
+                factory,
+                first_user.id,
+                barrier,
+            ),
+            executor.submit(
+                _run_provisioning,
+                factory,
+                second_user.id,
+                barrier,
+            ),
+        ]
+        results = [future.result() for future in futures]
+
+    assert len({account_id for account_id, _ in results}) == 2
+    assert all(created for _, created in results)
+    assert (
+        db_session.scalar(select(func.count()).select_from(SalaryAccount))
+        == 2
+    )
+
+
+def test_concurrent_provisioning_for_same_user_is_idempotent(db_session):
+    user, _ = create_user(db_session, "concurrent.same@example.com")
+    factory = _session_factory(db_session)
+    barrier = Barrier(2)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(_run_provisioning, factory, user.id, barrier)
+            for _ in range(2)
+        ]
+        results = [future.result() for future in futures]
+
+    assert len({account_id for account_id, _ in results}) == 1
+    assert sum(1 for _, created in results if created) == 1
+    assert (
+        db_session.scalar(select(func.count()).select_from(SalaryAccount))
+        == 1
+    )

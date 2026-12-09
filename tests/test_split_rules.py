@@ -4,74 +4,15 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
-from app.core.security import create_access_token, hash_password
 from app.models.beneficiary import Beneficiary
 from app.models.split_rule import SplitRule
 from app.models.user import User
 from app.models.wallet import Wallet
-
-PASSWORD = "correct horse battery staple"
-
-
-def create_split_rule_user(
-    db_session,
-    email: str,
-) -> tuple[User, dict[str, str]]:
-    user = User(
-        email=email,
-        password_hash=hash_password(PASSWORD),
-        full_name="Split Rule User",
-    )
-    db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
-
-    token, _ = create_access_token(user.id)
-    return user, {"Authorization": f"Bearer {token}"}
-
-
-def create_wallet(
-    db_session,
-    user: User,
-    name: str,
-    *,
-    is_active: bool = True,
-) -> Wallet:
-    wallet = Wallet(
-        user_id=user.id,
-        name=name,
-        category="savings",
-        target_amount=None,
-        currency="NGN",
-        is_active=is_active,
-    )
-    db_session.add(wallet)
-    db_session.commit()
-    db_session.refresh(wallet)
-    return wallet
-
-
-def create_beneficiary(
-    db_session,
-    user: User,
-    name: str,
-    account_number: str,
-    *,
-    is_active: bool = True,
-) -> Beneficiary:
-    beneficiary = Beneficiary(
-        user_id=user.id,
-        name=name,
-        bank_name="GTBank",
-        bank_code="058",
-        account_number=account_number,
-        currency="NGN",
-        is_active=is_active,
-    )
-    db_session.add(beneficiary)
-    db_session.commit()
-    db_session.refresh(beneficiary)
-    return beneficiary
+from tests.factories import (
+    create_beneficiary,
+    create_user,
+    create_wallet,
+)
 
 
 def create_split_rule(api, headers, wallet_id=None, beneficiary_id=None, **overrides):
@@ -89,14 +30,12 @@ def create_split_rule(api, headers, wallet_id=None, beneficiary_id=None, **overr
 
 
 @pytest.fixture
-def api(client, db_session, override_database):
-    override_database(db_session)
-    return client
-
-
-@pytest.fixture
 def split_rule_user(db_session):
-    return create_split_rule_user(db_session, "split.rule.user@example.com")
+    return create_user(
+        db_session,
+        "split.rule.user@example.com",
+        "Split Rule User",
+    )
 
 
 @pytest.fixture
@@ -370,7 +309,7 @@ def test_cross_user_split_rule_access_returns_404(
     active_wallet,
 ):
     _, owner_headers = split_rule_user
-    _, other_headers = create_split_rule_user(
+    _, other_headers = create_user(
         db_session,
         "other.split.rule.user@example.com",
     )
@@ -416,7 +355,7 @@ def test_destination_must_be_owned_and_active(
     split_rule_user,
 ):
     user, headers = split_rule_user
-    other_user, _ = create_split_rule_user(
+    other_user, _ = create_user(
         db_session,
         "destination.owner@example.com",
     )

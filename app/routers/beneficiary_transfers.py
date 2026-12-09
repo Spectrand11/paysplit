@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_verified_user
 from app.db.session import get_db
 from app.models.user import User
 from app.providers.transfers import (
@@ -26,7 +26,7 @@ AUTH_RESPONSES = {401: {"model": ErrorResponse}}
     responses=AUTH_RESPONSES,
 )
 def reconcile_beneficiary_transfers_endpoint(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
     provider: BeneficiaryTransferProvider = Depends(
         get_beneficiary_transfer_provider

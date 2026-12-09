@@ -3,26 +3,10 @@ import uuid
 import pytest
 from sqlalchemy import func, select
 
-from app.core.security import create_access_token, hash_password
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.schemas.wallets import WalletResponse
-
-PASSWORD = "correct horse battery staple"
-
-
-def create_wallet_user(db_session, email: str) -> tuple[User, dict[str, str]]:
-    user = User(
-        email=email,
-        password_hash=hash_password(PASSWORD),
-        full_name="Wallet User",
-    )
-    db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
-
-    token, _ = create_access_token(user.id)
-    return user, {"Authorization": f"Bearer {token}"}
+from tests.factories import create_user
 
 
 def create_wallet(api, headers, **overrides):
@@ -37,14 +21,12 @@ def create_wallet(api, headers, **overrides):
 
 
 @pytest.fixture
-def api(client, db_session, override_database):
-    override_database(db_session)
-    return client
-
-
-@pytest.fixture
 def wallet_user(db_session):
-    return create_wallet_user(db_session, "wallet.user@example.com")
+    return create_user(
+        db_session,
+        "wallet.user@example.com",
+        "Wallet User",
+    )
 
 
 def test_create_wallet(api, db_session, wallet_user):
@@ -161,7 +143,7 @@ def test_deactivate_wallet(api, db_session, wallet_user):
 
 def test_cross_user_access_returns_404(api, db_session, wallet_user):
     _, owner_headers = wallet_user
-    _, other_headers = create_wallet_user(db_session, "other.user@example.com")
+    _, other_headers = create_user(db_session, "other.user@example.com")
     wallet = create_wallet(api, owner_headers).json()
     wallet_id = wallet["id"]
 

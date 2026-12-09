@@ -14,7 +14,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.wallets import (
     CURRENCY_VALUES,
     WALLET_CATEGORY_VALUES,
@@ -22,16 +22,12 @@ from app.domain.wallets import (
 )
 
 
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
-
-
 class Wallet(Base):
     __tablename__ = "wallets"
     __table_args__ = (
         CheckConstraint("btrim(name) <> ''", name="name_not_empty"),
         CheckConstraint(
-            f"category IN ({_sql_string_list(WALLET_CATEGORY_VALUES)})",
+            f"category IN ({sql_string_list(WALLET_CATEGORY_VALUES)})",
             name="category_valid",
         ),
         CheckConstraint(
@@ -39,7 +35,7 @@ class Wallet(Base):
             name="target_amount_non_negative",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
     )

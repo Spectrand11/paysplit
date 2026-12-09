@@ -3,8 +3,8 @@ import uuid
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
-from app.core.errors import AppError
+from app.core.dependencies import get_verified_user
+from app.core.errors import AppError, not_found_error, validation_error
 from app.db.session import get_db
 from app.models.user import User
 from app.providers.transfers import (
@@ -12,11 +12,7 @@ from app.providers.transfers import (
     get_beneficiary_transfer_provider,
 )
 from app.schemas.common import ErrorResponse
-from app.schemas.salary_payments import (
-    SalaryPaymentConfirmationResponse,
-    SalaryPaymentCreate,
-    SalaryPaymentResponse,
-)
+from app.schemas.salary_payments import SalaryPaymentResponse
 from app.schemas.split_executions import (
     ManualSplitExecutionRequest,
     SplitExecutionPreviewResponse,
@@ -24,19 +20,14 @@ from app.schemas.split_executions import (
     SplitPreviewAllocationResponse,
 )
 from app.services.salary_payments import (
-    DuplicateSalaryPaymentError,
     SalaryPaymentNotFoundError,
-    SalaryPaymentTransitionError,
-    SalaryPaymentValidationError,
-    confirm_salary_payment,
-    create_salary_payment,
     get_salary_payment,
     list_salary_payments,
 )
 from app.services.split_executions import (
+    SplitExecutionIdempotencyConflictError,
     SplitExecutionValidationError,
     execute_manual,
-    get_automatic_execution_for_payment,
     list_split_executions,
     preview_split_execution,
 )
@@ -48,50 +39,19 @@ NOT_FOUND_RESPONSES = {404: {"model": ErrorResponse}}
 CONFLICT_RESPONSES = {409: {"model": ErrorResponse}}
 
 
-@router.post(
-    "",
-    response_model=SalaryPaymentResponse,
-    status_code=status.HTTP_201_CREATED,
-    responses={
-        **AUTH_RESPONSES,
-        **CONFLICT_RESPONSES,
-        422: {"model": ErrorResponse},
-    },
-)
-def create_salary_payment_endpoint(
-    payload: SalaryPaymentCreate,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> SalaryPaymentResponse:
-    try:
-        payment = create_salary_payment(db, current_user.id, payload)
-    except SalaryPaymentValidationError as exc:
-        raise _invalid_salary_payment(str(exc)) from exc
-    except DuplicateSalaryPaymentError as exc:
-        raise AppError(
-            "Salary payment already exists",
-            status_code=status.HTTP_409_CONFLICT,
-            code="duplicate_salary_payment",
-        ) from exc
-
-    return SalaryPaymentResponse.model_validate(payment)
-
-
 @router.get(
     "",
     response_model=list[SalaryPaymentResponse],
     responses=AUTH_RESPONSES,
 )
 def list_salary_payments_endpoint(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> list[SalaryPaymentResponse]:
     return [
         SalaryPaymentResponse.model_validate(payment)
         for payment in list_salary_payments(db, current_user.id)
     ]
-
-
 @router.get(
     "/{payment_id}",
     response_model=SalaryPaymentResponse,
@@ -99,63 +59,18 @@ def list_salary_payments_endpoint(
 )
 def get_salary_payment_endpoint(
     payment_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> SalaryPaymentResponse:
     try:
         payment = get_salary_payment(db, current_user.id, payment_id)
     except SalaryPaymentNotFoundError as exc:
-        raise _payment_not_found() from exc
-
-    return SalaryPaymentResponse.model_validate(payment)
-
-
-@router.post(
-    "/{payment_id}/confirm",
-    response_model=SalaryPaymentConfirmationResponse,
-    responses={
-        **AUTH_RESPONSES,
-        **NOT_FOUND_RESPONSES,
-        **CONFLICT_RESPONSES,
-    },
-)
-def confirm_salary_payment_endpoint(
-    payment_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-    transfer_provider: BeneficiaryTransferProvider = Depends(
-        get_beneficiary_transfer_provider
-    ),
-) -> SalaryPaymentConfirmationResponse:
-    try:
-        payment = confirm_salary_payment(
-            db,
-            current_user.id,
-            payment_id,
-            transfer_provider,
-        )
-    except SalaryPaymentNotFoundError as exc:
-        raise _payment_not_found() from exc
-    except SalaryPaymentTransitionError as exc:
-        raise AppError(
-            str(exc),
-            status_code=status.HTTP_409_CONFLICT,
-            code="invalid_salary_payment_transition",
+        raise not_found_error(
+            "Salary payment",
+            "salary_payment_not_found",
         ) from exc
 
-    execution = get_automatic_execution_for_payment(
-        db,
-        current_user.id,
-        payment.id,
-    )
-    return SalaryPaymentConfirmationResponse(
-        payment=SalaryPaymentResponse.model_validate(payment),
-        execution=(
-            SplitExecutionResponse.model_validate(execution)
-            if execution is not None
-            else None
-        ),
-    )
+    return SalaryPaymentResponse.model_validate(payment)
 
 
 @router.get(
@@ -169,7 +84,7 @@ def confirm_salary_payment_endpoint(
 )
 def preview_split_execution_endpoint(
     payment_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> SplitExecutionPreviewResponse:
     try:
@@ -179,9 +94,15 @@ def preview_split_execution_endpoint(
             payment_id,
         )
     except SalaryPaymentNotFoundError as exc:
-        raise _payment_not_found() from exc
+        raise not_found_error(
+            "Salary payment",
+            "salary_payment_not_found",
+        ) from exc
     except SplitExecutionValidationError as exc:
-        raise _invalid_split(str(exc)) from exc
+        raise validation_error(
+            str(exc),
+            "invalid_split_execution",
+        ) from exc
 
     return SplitExecutionPreviewResponse(
         salary_payment_id=plan.salary_payment_id,
@@ -219,13 +140,14 @@ def preview_split_execution_endpoint(
     responses={
         **AUTH_RESPONSES,
         **NOT_FOUND_RESPONSES,
+        **CONFLICT_RESPONSES,
         422: {"model": ErrorResponse},
     },
 )
 def execute_manual_split_endpoint(
     payment_id: uuid.UUID,
     payload: ManualSplitExecutionRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
     transfer_provider: BeneficiaryTransferProvider = Depends(
         get_beneficiary_transfer_provider
@@ -240,7 +162,16 @@ def execute_manual_split_endpoint(
             transfer_provider,
         )
     except SalaryPaymentNotFoundError as exc:
-        raise _payment_not_found() from exc
+        raise not_found_error(
+            "Salary payment",
+            "salary_payment_not_found",
+        ) from exc
+    except SplitExecutionIdempotencyConflictError as exc:
+        raise AppError(
+            str(exc),
+            status_code=status.HTTP_409_CONFLICT,
+            code="idempotency_key_conflict",
+        ) from exc
     except SplitExecutionValidationError as exc:
         raise _invalid_split(str(exc)) from exc
 
@@ -254,13 +185,16 @@ def execute_manual_split_endpoint(
 )
 def list_payment_split_executions_endpoint(
     payment_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> list[SplitExecutionResponse]:
     try:
         get_salary_payment(db, current_user.id, payment_id)
     except SalaryPaymentNotFoundError as exc:
-        raise _payment_not_found() from exc
+        raise not_found_error(
+            "Salary payment",
+            "salary_payment_not_found",
+        ) from exc
 
     return [
         SplitExecutionResponse.model_validate(execution)
@@ -270,27 +204,3 @@ def list_payment_split_executions_endpoint(
             payment_id,
         )
     ]
-
-
-def _payment_not_found() -> AppError:
-    return AppError(
-        "Salary payment not found",
-        status_code=status.HTTP_404_NOT_FOUND,
-        code="salary_payment_not_found",
-    )
-
-
-def _invalid_salary_payment(message: str) -> AppError:
-    return AppError(
-        message,
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        code="invalid_salary_payment",
-    )
-
-
-def _invalid_split(message: str) -> AppError:
-    return AppError(
-        message,
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        code="invalid_split_execution",
-    )

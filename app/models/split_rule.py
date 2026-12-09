@@ -19,16 +19,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.split_rules import (
     PRIORITY_MAX,
     PRIORITY_MIN,
     SPLIT_ALLOCATION_TYPE_VALUES,
 )
-
-
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
 
 
 class SplitRule(Base):
@@ -39,7 +35,7 @@ class SplitRule(Base):
             name="exactly_one_destination",
         ),
         CheckConstraint(
-            f"allocation_type IN ({_sql_string_list(SPLIT_ALLOCATION_TYPE_VALUES)})",
+            f"allocation_type IN ({sql_string_list(SPLIT_ALLOCATION_TYPE_VALUES)})",
             name="allocation_type_valid",
         ),
         CheckConstraint(

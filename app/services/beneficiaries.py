@@ -1,12 +1,10 @@
 import uuid
-from enum import Enum
-
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.beneficiary import Beneficiary
 from app.schemas.beneficiaries import BeneficiaryCreate, BeneficiaryUpdate
+from app.services.common import apply_enum_updates, commit_or_raise_duplicate
 
 
 class BeneficiaryNotFoundError(Exception):
@@ -15,19 +13,6 @@ class BeneficiaryNotFoundError(Exception):
 
 class DuplicateBeneficiaryError(Exception):
     pass
-
-
-def _commit(db: Session) -> None:
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        sqlstate = getattr(exc.orig, "sqlstate", None)
-        if sqlstate is None:
-            sqlstate = getattr(exc.orig, "pgcode", None)
-        if sqlstate == "23505":
-            raise DuplicateBeneficiaryError from exc
-        raise
 
 
 def create_beneficiary(
@@ -44,7 +29,7 @@ def create_beneficiary(
         currency=data.currency.value,
     )
     db.add(beneficiary)
-    _commit(db)
+    commit_or_raise_duplicate(db, DuplicateBeneficiaryError)
     db.refresh(beneficiary)
     return beneficiary
 
@@ -90,13 +75,10 @@ def update_beneficiary(
     beneficiary = get_beneficiary(db, user_id, beneficiary_id)
     updates = data.model_dump(exclude_unset=True)
 
-    for field, value in updates.items():
-        if isinstance(value, Enum):
-            value = value.value
-        setattr(beneficiary, field, value)
+    apply_enum_updates(beneficiary, updates)
 
     if updates:
-        _commit(db)
+        commit_or_raise_duplicate(db, DuplicateBeneficiaryError)
         db.refresh(beneficiary)
 
     return beneficiary

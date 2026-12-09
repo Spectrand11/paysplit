@@ -3,8 +3,8 @@ import uuid
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
-from app.core.errors import AppError
+from app.core.dependencies import get_verified_user
+from app.core.errors import conflict_error, not_found_error
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.beneficiaries import (
@@ -38,13 +38,17 @@ CONFLICT_RESPONSES = {409: {"model": ErrorResponse}}
 )
 def create_beneficiary_endpoint(
     payload: BeneficiaryCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> BeneficiaryResponse:
     try:
         beneficiary = create_beneficiary(db, current_user.id, payload)
     except DuplicateBeneficiaryError as exc:
-        raise _duplicate_beneficiary() from exc
+        raise conflict_error(
+            "An active beneficiary with this bank code and account number "
+            "already exists",
+            "duplicate_beneficiary",
+        ) from exc
 
     return BeneficiaryResponse.model_validate(beneficiary)
 
@@ -55,7 +59,7 @@ def create_beneficiary_endpoint(
     responses=AUTH_RESPONSES,
 )
 def list_beneficiaries_endpoint(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> list[BeneficiaryResponse]:
     beneficiaries = list_beneficiaries(db, current_user.id)
@@ -72,13 +76,13 @@ def list_beneficiaries_endpoint(
 )
 def get_beneficiary_endpoint(
     beneficiary_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> BeneficiaryResponse:
     try:
         beneficiary = get_beneficiary(db, current_user.id, beneficiary_id)
     except BeneficiaryNotFoundError as exc:
-        raise _beneficiary_not_found() from exc
+        raise not_found_error("Beneficiary", "beneficiary_not_found") from exc
 
     return BeneficiaryResponse.model_validate(beneficiary)
 
@@ -95,7 +99,7 @@ def get_beneficiary_endpoint(
 def update_beneficiary_endpoint(
     beneficiary_id: uuid.UUID,
     payload: BeneficiaryUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> BeneficiaryResponse:
     try:
@@ -106,9 +110,13 @@ def update_beneficiary_endpoint(
             payload,
         )
     except BeneficiaryNotFoundError as exc:
-        raise _beneficiary_not_found() from exc
+        raise not_found_error("Beneficiary", "beneficiary_not_found") from exc
     except DuplicateBeneficiaryError as exc:
-        raise _duplicate_beneficiary() from exc
+        raise conflict_error(
+            "An active beneficiary with this bank code and account number "
+            "already exists",
+            "duplicate_beneficiary",
+        ) from exc
 
     return BeneficiaryResponse.model_validate(beneficiary)
 
@@ -120,29 +128,12 @@ def update_beneficiary_endpoint(
 )
 def deactivate_beneficiary_endpoint(
     beneficiary_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> Response:
     try:
         deactivate_beneficiary(db, current_user.id, beneficiary_id)
     except BeneficiaryNotFoundError as exc:
-        raise _beneficiary_not_found() from exc
+        raise not_found_error("Beneficiary", "beneficiary_not_found") from exc
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-def _beneficiary_not_found() -> AppError:
-    return AppError(
-        "Beneficiary not found",
-        status_code=status.HTTP_404_NOT_FOUND,
-        code="beneficiary_not_found",
-    )
-
-
-def _duplicate_beneficiary() -> AppError:
-    return AppError(
-        "An active beneficiary with this bank code and account number "
-        "already exists",
-        status_code=status.HTTP_409_CONFLICT,
-        code="duplicate_beneficiary",
-    )

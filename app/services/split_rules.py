@@ -1,9 +1,7 @@
 import uuid
 from decimal import Decimal
 from enum import Enum
-
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.split_rules import PRIORITY_MAX, PRIORITY_MIN, SplitAllocationType
@@ -11,6 +9,7 @@ from app.models.beneficiary import Beneficiary
 from app.models.split_rule import SplitRule
 from app.models.wallet import Wallet
 from app.schemas.split_rules import SplitRuleCreate, SplitRuleUpdate
+from app.services.common import commit_or_raise_duplicate
 
 
 class SplitRuleNotFoundError(Exception):
@@ -25,23 +24,8 @@ class DuplicateSplitRuleError(Exception):
     pass
 
 
-def _commit(db: Session) -> None:
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        sqlstate = getattr(exc.orig, "sqlstate", None)
-        if sqlstate is None:
-            sqlstate = getattr(exc.orig, "pgcode", None)
-        if sqlstate == "23505":
-            raise DuplicateSplitRuleError from exc
-        raise
-
-
 def _value(value: Enum | str) -> str:
-    if isinstance(value, Enum):
-        return value.value
-    return value
+    return value.value if isinstance(value, Enum) else value
 
 
 def _validate_destination(
@@ -95,7 +79,7 @@ def create_split_rule(
         priority=data.priority,
     )
     db.add(split_rule)
-    _commit(db)
+    commit_or_raise_duplicate(db, DuplicateSplitRuleError)
     db.refresh(split_rule)
     return split_rule
 
@@ -209,7 +193,7 @@ def update_split_rule(
     split_rule.percentage = percentage
     split_rule.priority = priority
 
-    _commit(db)
+    commit_or_raise_duplicate(db, DuplicateSplitRuleError)
     db.refresh(split_rule)
     return split_rule
 

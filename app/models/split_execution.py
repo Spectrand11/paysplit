@@ -19,17 +19,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.salary import (
     SPLIT_ALLOCATION_STATUS_VALUES,
     SPLIT_EXECUTION_STATUS_VALUES,
     SPLIT_EXECUTION_TRIGGER_VALUES,
 )
 from app.domain.wallets import CURRENCY_VALUES
-
-
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
 
 
 class SplitExecution(Base):
@@ -41,15 +37,15 @@ class SplitExecution(Base):
             name="uq_split_executions_user_idempotency_key",
         ),
         CheckConstraint(
-            f"trigger_type IN ({_sql_string_list(SPLIT_EXECUTION_TRIGGER_VALUES)})",
+            f"trigger_type IN ({sql_string_list(SPLIT_EXECUTION_TRIGGER_VALUES)})",
             name="trigger_type_valid",
         ),
         CheckConstraint(
-            f"status IN ({_sql_string_list(SPLIT_EXECUTION_STATUS_VALUES)})",
+            f"status IN ({sql_string_list(SPLIT_EXECUTION_STATUS_VALUES)})",
             name="status_valid",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         CheckConstraint(
@@ -137,7 +133,7 @@ class SplitAllocation(Base):
             name="destination_consistent",
         ),
         CheckConstraint(
-            f"status IN ({_sql_string_list(SPLIT_ALLOCATION_STATUS_VALUES)})",
+            f"status IN ({sql_string_list(SPLIT_ALLOCATION_STATUS_VALUES)})",
             name="status_valid",
         ),
         CheckConstraint(

@@ -38,7 +38,23 @@ def get_current_user(
     if user is None or not user.is_active:
         raise _authentication_error()
 
+    token_version = payload.get("ver")
+    if token_version != user.auth_token_version:
+        raise _authentication_error()
+
     return user
+
+
+def get_verified_user(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    if not current_user.is_verified:
+        raise AppError(
+            "Email verification is required",
+            status_code=403,
+            code="email_verification_required",
+        )
+    return current_user
 
 
 def _authentication_error() -> AppError:

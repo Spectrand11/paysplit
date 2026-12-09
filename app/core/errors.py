@@ -26,6 +26,22 @@ class AppError(Exception):
         self.details = details
 
 
+def not_found_error(resource: str, code: str) -> AppError:
+    return AppError(
+        f"{resource} not found",
+        status_code=404,
+        code=code,
+    )
+
+
+def conflict_error(message: str, code: str) -> AppError:
+    return AppError(message, status_code=409, code=code)
+
+
+def validation_error(message: str, code: str) -> AppError:
+    return AppError(message, status_code=422, code=code)
+
+
 def error_response(
     *,
     status_code: int,

@@ -29,6 +29,7 @@ def create_access_token(
     subject: uuid.UUID | str,
     *,
     expires_delta: timedelta | None = None,
+    token_version: int = 0,
 ) -> tuple[str, int]:
     settings = get_settings()
     issued_at = datetime.now(UTC)
@@ -42,6 +43,7 @@ def create_access_token(
         "sub": str(subject),
         "iat": issued_at,
         "exp": expires_at,
+        "ver": token_version,
     }
     token = jwt.encode(
         payload,
@@ -58,5 +60,5 @@ def decode_access_token(token: str) -> dict[str, object]:
         token,
         settings.jwt_secret_key.get_secret_value(),
         algorithms=[JWT_ALGORITHM],
-        options={"require": JWT_REQUIRED_CLAIMS},
+        options={"require": [*JWT_REQUIRED_CLAIMS, "ver"]},
     )

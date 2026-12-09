@@ -42,6 +42,18 @@ class SalaryPaymentCreate(BaseModel):
         return value
 
 
+class SalaryPaymentProviderEvent(SalaryPaymentCreate):
+    salary_account_number: str = Field(min_length=1, max_length=32)
+
+    @field_validator("salary_account_number")
+    @classmethod
+    def validate_salary_account_number(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Salary account number must not be empty")
+        return value
+
+
 class SalaryPaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

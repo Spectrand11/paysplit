@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Integer,
     String,
     Uuid,
     false,
@@ -50,6 +51,12 @@ class User(Base):
         nullable=False,
         default=False,
         server_default=false(),
+    )
+    auth_token_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

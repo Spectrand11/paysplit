@@ -15,13 +15,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.beneficiaries import BANK_CODE_PATTERN, mask_account_number
 from app.domain.wallets import CURRENCY_VALUES, Currency
-
-
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
 
 
 class Beneficiary(Base):
@@ -38,7 +34,7 @@ class Beneficiary(Base):
             name="account_number_valid",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         Index(

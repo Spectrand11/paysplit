@@ -10,5 +10,9 @@ NAMING_CONVENTION = {
 }
 
 
+def sql_string_list(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)

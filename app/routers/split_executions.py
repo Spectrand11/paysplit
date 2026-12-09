@@ -3,8 +3,8 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
-from app.core.errors import AppError
+from app.core.dependencies import get_verified_user
+from app.core.errors import not_found_error
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.common import ErrorResponse
@@ -29,7 +29,7 @@ NOT_FOUND_RESPONSES = {404: {"model": ErrorResponse}}
 def list_split_executions_endpoint(
     salary_payment_id: uuid.UUID | None = Query(default=None),
     salary_account_id: uuid.UUID | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> list[SplitExecutionResponse]:
     executions = list_split_executions(
@@ -51,7 +51,7 @@ def list_split_executions_endpoint(
 )
 def get_split_execution_endpoint(
     execution_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> SplitExecutionResponse:
     try:
@@ -61,10 +61,9 @@ def get_split_execution_endpoint(
             execution_id,
         )
     except SplitExecutionNotFoundError as exc:
-        raise AppError(
-            "Split execution not found",
-            status_code=404,
-            code="split_execution_not_found",
+        raise not_found_error(
+            "Split execution",
+            "split_execution_not_found",
         ) from exc
 
     return SplitExecutionResponse.model_validate(execution)

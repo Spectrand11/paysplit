@@ -40,6 +40,10 @@ class SplitExecutionValidationError(Exception):
     pass
 
 
+class SplitExecutionIdempotencyConflictError(Exception):
+    pass
+
+
 @dataclass
 class PlannedAllocation:
     rule: SplitRule
@@ -640,7 +644,8 @@ def execute_manual(
     idempotency_key: str,
     transfer_provider: BeneficiaryTransferProvider,
 ) -> SplitExecution:
-    if not idempotency_key.strip():
+    idempotency_key = idempotency_key.strip()
+    if not idempotency_key:
         raise SplitExecutionValidationError("Idempotency key is required")
 
     payment, salary_account = _lock_salary_and_payment(
@@ -658,6 +663,10 @@ def execute_manual(
         )
     )
     if existing is not None:
+        if existing.salary_payment_id != payment_id:
+            raise SplitExecutionIdempotencyConflictError(
+                "Idempotency key was already used for another salary payment"
+            )
         return existing
 
     if payment.status != SalaryPaymentStatus.CONFIRMED.value:

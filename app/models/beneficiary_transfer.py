@@ -15,16 +15,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.salary import (
     BENEFICIARY_TRANSFER_STATUS_VALUES,
     BeneficiaryTransferStatus,
 )
 from app.domain.wallets import CURRENCY_VALUES
-
-
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
 
 
 class BeneficiaryTransfer(Base):
@@ -41,11 +37,11 @@ class BeneficiaryTransfer(Base):
         ),
         CheckConstraint("amount > 0", name="amount_positive"),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         CheckConstraint(
-            f"status IN ({_sql_string_list(BENEFICIARY_TRANSFER_STATUS_VALUES)})",
+            f"status IN ({sql_string_list(BENEFICIARY_TRANSFER_STATUS_VALUES)})",
             name="status_valid",
         ),
         Index(

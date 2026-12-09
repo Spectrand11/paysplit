@@ -17,6 +17,11 @@ os.environ.setdefault(
     "JWT_SECRET_KEY",
     "test-jwt-secret-key-that-is-at-least-32-characters",
 )
+os.environ["ENVIRONMENT"] = "test"
+os.environ["SALARY_PAYMENT_SIMULATION_ENABLED"] = "true"
+os.environ["SALARY_PAYMENT_SIMULATION_TOKEN"] = (
+    "test-salary-provider-token-at-least-32-characters"
+)
 
 from app.core.config import get_settings
 from app.db.session import get_db
@@ -46,6 +51,12 @@ def client():
     application = create_app()
     with TestClient(application) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def api(client, db_session, override_database):
+    override_database(db_session)
+    return client
 
 
 @pytest.fixture

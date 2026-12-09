@@ -3,31 +3,13 @@ import uuid
 import pytest
 from sqlalchemy import func, select
 
-from app.core.security import create_access_token, hash_password
 from app.models.beneficiary import Beneficiary
 from app.models.user import User
 from app.schemas.beneficiaries import BeneficiaryResponse
+from tests.factories import create_user
 
-PASSWORD = "correct horse battery staple"
 ACCOUNT_NUMBER = "0123456789"
 ACCOUNT_NUMBER_MASKED = "******6789"
-
-
-def create_beneficiary_user(
-    db_session,
-    email: str,
-) -> tuple[User, dict[str, str]]:
-    user = User(
-        email=email,
-        password_hash=hash_password(PASSWORD),
-        full_name="Beneficiary User",
-    )
-    db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
-
-    token, _ = create_access_token(user.id)
-    return user, {"Authorization": f"Bearer {token}"}
 
 
 def create_beneficiary(api, headers, **overrides):
@@ -43,14 +25,12 @@ def create_beneficiary(api, headers, **overrides):
 
 
 @pytest.fixture
-def api(client, db_session, override_database):
-    override_database(db_session)
-    return client
-
-
-@pytest.fixture
 def beneficiary_user(db_session):
-    return create_beneficiary_user(db_session, "beneficiary.user@example.com")
+    return create_user(
+        db_session,
+        "beneficiary.user@example.com",
+        "Beneficiary User",
+    )
 
 
 def test_create_beneficiary_masks_account_number(api, db_session, beneficiary_user):
@@ -321,7 +301,7 @@ def test_deactivate_beneficiary_preserves_record(api, db_session, beneficiary_us
 
 def test_cross_user_access_returns_404(api, db_session, beneficiary_user):
     _, owner_headers = beneficiary_user
-    _, other_headers = create_beneficiary_user(
+    _, other_headers = create_user(
         db_session,
         "other.beneficiary.user@example.com",
     )

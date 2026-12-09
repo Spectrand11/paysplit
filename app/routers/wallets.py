@@ -3,8 +3,8 @@ import uuid
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
-from app.core.errors import AppError
+from app.core.dependencies import get_verified_user
+from app.core.errors import not_found_error
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.common import ErrorResponse
@@ -33,7 +33,7 @@ WALLET_NOT_FOUND_RESPONSES = {404: {"model": ErrorResponse}}
 )
 def create_wallet_endpoint(
     payload: WalletCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> WalletResponse:
     wallet = create_wallet(db, current_user.id, payload)
@@ -46,7 +46,7 @@ def create_wallet_endpoint(
     responses=AUTH_RESPONSES,
 )
 def list_wallets_endpoint(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> list[WalletResponse]:
     wallets = list_wallets(db, current_user.id)
@@ -64,13 +64,13 @@ def list_wallets_endpoint(
 )
 def get_wallet_endpoint(
     wallet_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> WalletResponse:
     try:
         wallet = get_wallet(db, current_user.id, wallet_id)
     except WalletNotFoundError as exc:
-        raise _wallet_not_found() from exc
+        raise not_found_error("Wallet", "wallet_not_found") from exc
 
     return _wallet_response(
         wallet,
@@ -86,13 +86,13 @@ def get_wallet_endpoint(
 def update_wallet_endpoint(
     wallet_id: uuid.UUID,
     payload: WalletUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> WalletResponse:
     try:
         wallet = update_wallet(db, current_user.id, wallet_id, payload)
     except WalletNotFoundError as exc:
-        raise _wallet_not_found() from exc
+        raise not_found_error("Wallet", "wallet_not_found") from exc
 
     return _wallet_response(
         wallet,
@@ -107,13 +107,13 @@ def update_wallet_endpoint(
 )
 def deactivate_wallet_endpoint(
     wallet_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> Response:
     try:
         deactivate_wallet(db, current_user.id, wallet_id)
     except WalletNotFoundError as exc:
-        raise _wallet_not_found() from exc
+        raise not_found_error("Wallet", "wallet_not_found") from exc
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -122,11 +122,3 @@ def _wallet_response(wallet, balance: int) -> WalletResponse:
     response = WalletResponse.model_validate(wallet)
     response.balance = balance
     return response
-
-
-def _wallet_not_found() -> AppError:
-    return AppError(
-        "Wallet not found",
-        status_code=status.HTTP_404_NOT_FOUND,
-        code="wallet_not_found",
-    )

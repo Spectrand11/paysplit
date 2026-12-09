@@ -20,12 +20,20 @@ class SalaryAccountNotFoundError(Exception):
     pass
 
 
-class SalaryAccountExistsError(Exception):
+class SalaryAccountConflictError(Exception):
     pass
 
 
 class SalaryAccountProvisioningError(Exception):
     pass
+
+
+def _placeholder_account_number() -> str:
+    return f"T{uuid.uuid4().hex[:31]}"
+
+
+def _placeholder_provider_reference() -> str:
+    return f"pending:{uuid.uuid4().hex}"
 
 
 def get_salary_account(
@@ -45,25 +53,35 @@ def provision_salary_account(
     user: User,
     provider: SalaryAccountProvider,
     currency: str = Currency.NGN.value,
-) -> SalaryAccount:
+) -> tuple[SalaryAccount, bool]:
     existing = db.scalar(
-        select(SalaryAccount.id).where(SalaryAccount.user_id == user.id)
+        select(SalaryAccount).where(SalaryAccount.user_id == user.id)
     )
     if existing is not None:
-        raise SalaryAccountExistsError
+        return existing, False
 
     salary_account = SalaryAccount(
         user_id=user.id,
         provider=provider.provider_name,
-        provider_reference="pending",
-        account_number="pending",
+        provider_reference=_placeholder_provider_reference(),
+        account_number=_placeholder_account_number(),
         account_name=user.full_name,
-        bank_name="pending",
+        bank_name="pending provider registration",
         currency=currency,
         status=SalaryAccountStatus.PENDING.value,
     )
-    db.add(salary_account)
-    db.flush()
+
+    try:
+        with db.begin_nested():
+            db.add(salary_account)
+            db.flush()
+    except IntegrityError as exc:
+        existing = db.scalar(
+            select(SalaryAccount).where(SalaryAccount.user_id == user.id)
+        )
+        if existing is not None:
+            return existing, False
+        raise SalaryAccountConflictError from exc
 
     try:
         provisioned = provider.provision_account(
@@ -99,12 +117,18 @@ def provision_salary_account(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        existing = db.scalar(
+            select(SalaryAccount).where(SalaryAccount.user_id == user.id)
+        )
+        if existing is not None:
+            return existing, False
+
         sqlstate = getattr(exc.orig, "sqlstate", None)
         if sqlstate is None:
             sqlstate = getattr(exc.orig, "pgcode", None)
         if sqlstate == "23505":
-            raise SalaryAccountExistsError from exc
+            raise SalaryAccountConflictError from exc
         raise
 
     db.refresh(salary_account)
-    return salary_account
+    return salary_account, True

@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
-from app.core.errors import AppError
+from app.core.dependencies import get_verified_user
+from app.core.errors import AppError, not_found_error
 from app.db.session import get_db
 from app.domain.wallets import Currency
 from app.models.user import User
@@ -16,7 +16,7 @@ from app.schemas.salary_accounts import (
     SalaryAccountResponse,
 )
 from app.services.salary_accounts import (
-    SalaryAccountExistsError,
+    SalaryAccountConflictError,
     SalaryAccountNotFoundError,
     SalaryAccountProvisioningError,
     get_salary_account,
@@ -41,25 +41,26 @@ CONFLICT_RESPONSES = {409: {"model": ErrorResponse}}
     },
 )
 def provision_salary_account_endpoint(
+    response: Response,
     payload: SalaryAccountCreate | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
     provider: SalaryAccountProvider = Depends(
         get_salary_account_provider
     ),
 ) -> SalaryAccountResponse:
     try:
-        salary_account = provision_salary_account(
+        salary_account, created = provision_salary_account(
             db,
             current_user,
             provider,
             payload.currency.value if payload else Currency.NGN.value,
         )
-    except SalaryAccountExistsError as exc:
+    except SalaryAccountConflictError as exc:
         raise AppError(
-            "A salary account already exists for this user",
+            "Provider salary account is already linked to another account",
             status_code=status.HTTP_409_CONFLICT,
-            code="salary_account_exists",
+            code="salary_account_conflict",
         ) from exc
     except SalaryAccountProvisioningError as exc:
         raise AppError(
@@ -68,6 +69,9 @@ def provision_salary_account_endpoint(
             code="salary_account_provisioning_failed",
         ) from exc
 
+    response.status_code = (
+        status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    )
     return SalaryAccountResponse.model_validate(salary_account)
 
 
@@ -82,16 +86,15 @@ def provision_salary_account_endpoint(
     responses={**AUTH_RESPONSES, **NOT_FOUND_RESPONSES},
 )
 def get_salary_account_endpoint(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ) -> SalaryAccountResponse:
     try:
         salary_account = get_salary_account(db, current_user.id)
     except SalaryAccountNotFoundError as exc:
-        raise AppError(
-            "Salary account not found",
-            status_code=status.HTTP_404_NOT_FOUND,
-            code="salary_account_not_found",
+        raise not_found_error(
+            "Salary account",
+            "salary_account_not_found",
         ) from exc
 
     return SalaryAccountResponse.model_validate(salary_account)

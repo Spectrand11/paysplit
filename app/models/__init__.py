@@ -1,5 +1,6 @@
 from app.db.base import Base
 from app.models.audit_log import AuditLog
+from app.models.auth_tokens import EmailVerificationToken, PasswordResetToken
 from app.models.beneficiary import Beneficiary
 from app.models.beneficiary_transfer import BeneficiaryTransfer
 from app.models.ledger import Journal, LedgerAccount, LedgerEntry
@@ -12,6 +13,7 @@ from app.models.wallet import Wallet
 
 __all__ = [
     "AuditLog",
+    "EmailVerificationToken",
     "Base",
     "Beneficiary",
     "BeneficiaryTransfer",
@@ -25,4 +27,5 @@ __all__ = [
     "SplitRule",
     "User",
     "Wallet",
+    "PasswordResetToken",
 ]

@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base
+from app.db.base import Base, sql_string_list
 from app.domain.salary import (
     LEDGER_ACCOUNT_TYPE_VALUES,
     LEDGER_DIRECTION_VALUES,
@@ -25,24 +25,20 @@ from app.domain.salary import (
 from app.domain.wallets import CURRENCY_VALUES
 
 
-def _sql_string_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
-
-
 class LedgerAccount(Base):
     __tablename__ = "ledger_accounts"
     __table_args__ = (
         UniqueConstraint("code", name="uq_ledger_accounts_code"),
         CheckConstraint(
-            f"account_type IN ({_sql_string_list(LEDGER_ACCOUNT_TYPE_VALUES)})",
+            f"account_type IN ({sql_string_list(LEDGER_ACCOUNT_TYPE_VALUES)})",
             name="account_type_valid",
         ),
         CheckConstraint(
-            f"normal_balance IN ({_sql_string_list(NORMAL_BALANCE_VALUES)})",
+            f"normal_balance IN ({sql_string_list(NORMAL_BALANCE_VALUES)})",
             name="normal_balance_valid",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         CheckConstraint("btrim(code) <> ''", name="code_not_empty"),
@@ -92,7 +88,7 @@ class Journal(Base):
             name="totals_positive",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         Index(
@@ -137,11 +133,11 @@ class LedgerEntry(Base):
     __table_args__ = (
         CheckConstraint("amount > 0", name="amount_positive"),
         CheckConstraint(
-            f"direction IN ({_sql_string_list(LEDGER_DIRECTION_VALUES)})",
+            f"direction IN ({sql_string_list(LEDGER_DIRECTION_VALUES)})",
             name="direction_valid",
         ),
         CheckConstraint(
-            f"currency IN ({_sql_string_list(CURRENCY_VALUES)})",
+            f"currency IN ({sql_string_list(CURRENCY_VALUES)})",
             name="currency_supported",
         ),
         Index(

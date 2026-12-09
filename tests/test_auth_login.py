@@ -65,6 +65,15 @@ def test_login_returns_access_token(client, registered_user):
     assert payload["exp"] > payload["iat"]
 
 
+def test_logout_invalidates_existing_access_token(client, registered_user):
+    token = login(client).json()["access_token"]
+    logout = client.post("/auth/logout", headers=auth_header(token))
+    assert logout.status_code == 200
+
+    response = client.get("/auth/me", headers=auth_header(token))
+    assert response.status_code == 401
+
+
 def test_login_rejects_incorrect_password(client, registered_user):
     response = login(client, password="wrong password")
 

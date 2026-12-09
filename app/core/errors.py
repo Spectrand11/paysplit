@@ -75,6 +75,17 @@ async def http_exception_handler(
     )
 
 
+def sanitize_validation_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    sanitized = []
+
+    for error in errors:
+        sanitized_error = dict(error)
+        sanitized_error.pop("input", None)
+        sanitized.append(sanitized_error)
+
+    return sanitized
+
+
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
@@ -82,7 +93,7 @@ async def validation_exception_handler(
         status_code=422,
         code="validation_error",
         message="Request validation failed",
-        details=jsonable_encoder(exc.errors()),
+        details=jsonable_encoder(sanitize_validation_errors(exc.errors())),
     )
 
 

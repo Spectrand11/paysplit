@@ -14,6 +14,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.db.base import Base
+from app.domain.emails import normalize_email as normalize_email_value
 
 
 class User(Base):
@@ -64,4 +65,4 @@ class User(Base):
 
     @validates("email")
     def normalize_email(self, key: str, value: str) -> str:
-        return value.strip().lower()
+        return normalize_email_value(value)

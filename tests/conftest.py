@@ -13,6 +13,10 @@ os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test",
 )
+os.environ.setdefault(
+    "JWT_SECRET_KEY",
+    "test-jwt-secret-key-that-is-at-least-32-characters",
+)
 
 from app.core.config import get_settings
 from app.db.session import get_db

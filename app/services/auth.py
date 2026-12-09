@@ -4,10 +4,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 from app.domain.emails import normalize_email
 from app.models.user import User
-from app.schemas.auth import RegisterRequest
+from app.schemas.auth import LoginRequest, RegisterRequest
+
+_DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-timing")
 
 
 class EmailAlreadyRegisteredError(Exception):
@@ -36,6 +38,23 @@ def register_user(db: Session, data: RegisterRequest) -> User:
         raise
 
     db.refresh(user)
+    return user
+
+
+def authenticate_user(db: Session, data: LoginRequest) -> User | None:
+    email = normalize_email(str(data.email))
+    user = db.scalar(select(User).where(User.email == email))
+
+    if user is None:
+        verify_password(data.password, _DUMMY_PASSWORD_HASH)
+        return None
+
+    if not verify_password(data.password, user.password_hash):
+        return None
+
+    if not user.is_active:
+        return None
+
     return user
 
 

@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     db_echo: bool = False
     db_pool_pre_ping: bool = True
 
+    jwt_secret_key: SecretStr = Field(..., min_length=32)
+    access_token_expire_minutes: int = Field(default=30, ge=1)
+
     @property
     def sqlalchemy_database_url(self) -> str:
         value = self.database_url.get_secret_value().strip()

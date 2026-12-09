@@ -9,6 +9,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.common import ErrorResponse
 from app.schemas.wallets import WalletCreate, WalletResponse, WalletUpdate
+from app.services.ledger import wallet_balance, wallet_balances
 from app.services.wallets import (
     WalletNotFoundError,
     create_wallet,
@@ -36,7 +37,7 @@ def create_wallet_endpoint(
     db: Session = Depends(get_db),
 ) -> WalletResponse:
     wallet = create_wallet(db, current_user.id, payload)
-    return WalletResponse.model_validate(wallet)
+    return _wallet_response(wallet, 0)
 
 
 @router.get(
@@ -49,7 +50,11 @@ def list_wallets_endpoint(
     db: Session = Depends(get_db),
 ) -> list[WalletResponse]:
     wallets = list_wallets(db, current_user.id)
-    return [WalletResponse.model_validate(wallet) for wallet in wallets]
+    balances = wallet_balances(db, wallets)
+    return [
+        _wallet_response(wallet, balances.get(wallet.id, 0))
+        for wallet in wallets
+    ]
 
 
 @router.get(
@@ -67,7 +72,10 @@ def get_wallet_endpoint(
     except WalletNotFoundError as exc:
         raise _wallet_not_found() from exc
 
-    return WalletResponse.model_validate(wallet)
+    return _wallet_response(
+        wallet,
+        wallet_balance(db, wallet.id, wallet.currency),
+    )
 
 
 @router.patch(
@@ -86,7 +94,10 @@ def update_wallet_endpoint(
     except WalletNotFoundError as exc:
         raise _wallet_not_found() from exc
 
-    return WalletResponse.model_validate(wallet)
+    return _wallet_response(
+        wallet,
+        wallet_balance(db, wallet.id, wallet.currency),
+    )
 
 
 @router.delete(
@@ -105,6 +116,12 @@ def deactivate_wallet_endpoint(
         raise _wallet_not_found() from exc
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _wallet_response(wallet, balance: int) -> WalletResponse:
+    response = WalletResponse.model_validate(wallet)
+    response.balance = balance
+    return response
 
 
 def _wallet_not_found() -> AppError:

@@ -65,6 +65,7 @@ class WalletResponse(BaseModel):
     category: WalletCategory
     target_amount: int | None
     currency: Currency
+    balance: int = 0
     is_active: bool
     created_at: datetime
     updated_at: datetime

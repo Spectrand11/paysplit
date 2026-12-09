@@ -59,11 +59,10 @@ def test_create_wallet(api, db_session, wallet_user):
     assert body["category"] == "bills"
     assert body["target_amount"] == 150000
     assert body["currency"] == "NGN"
+    assert body["balance"] == 0
     assert body["is_active"] is True
     assert body["created_at"]
     assert body["updated_at"]
-    assert "balance" not in body
-
     wallet = db_session.scalar(
         select(Wallet).where(Wallet.id == uuid.UUID(body["id"]))
     )
@@ -254,7 +253,7 @@ def test_update_wallet_rejects_invalid_inputs(api, db_session, wallet_user):
     assert stored.currency == "NGN"
 
 
-def test_wallet_has_no_mutable_balance_field():
+def test_wallet_has_derived_balance_field():
     assert "balance" not in Wallet.__table__.columns
     assert not hasattr(Wallet, "balance")
-    assert "balance" not in WalletResponse.model_fields
+    assert "balance" in WalletResponse.model_fields

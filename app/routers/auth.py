@@ -107,7 +107,7 @@ def request_verification(
 ) -> AuthMessageResponse:
     request_email_verification(db, str(payload.email), email_sender)
     return AuthMessageResponse(
-        message="If the account exists, a verification email has been sent"
+        message="If the account exists, the verification request was accepted"
     )
 
 
@@ -143,7 +143,7 @@ def request_password_reset_endpoint(
 ) -> AuthMessageResponse:
     request_password_reset(db, str(payload.email), email_sender)
     return AuthMessageResponse(
-        message="If the account exists, a password reset email has been sent"
+        message="If the account exists, the password reset request was accepted"
     )
 
 

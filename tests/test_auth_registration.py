@@ -405,4 +405,30 @@ def test_email_delivery_failure_does_not_reveal_account_state(
         json={"email": "new.user@example.com"},
     )
     assert response.status_code == 202
-    assert "token" not in response.text.lower()
+    assert "sent" not in response.text.lower()
+    assert (
+        db_session.scalar(
+            select(func.count()).select_from(PasswordResetToken)
+        )
+        == 0
+    )
+
+
+def test_registration_delivery_failure_does_not_leave_verification_token(
+    client,
+    db_session,
+    override_database,
+    email_sender,
+):
+    override_database(db_session)
+    email_sender.fail = True
+
+    response = post_register(client)
+
+    assert response.status_code == 201
+    assert (
+        db_session.scalar(
+            select(func.count()).select_from(EmailVerificationToken)
+        )
+        == 0
+    )

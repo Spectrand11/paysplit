@@ -37,11 +37,27 @@ def _new_token() -> tuple[str, str]:
     return token, _token_hash(token)
 
 
-def _send_email_safely(sender: EmailSender, message: EmailMessage) -> None:
+def _send_email_safely(sender: EmailSender, message: EmailMessage) -> bool:
     try:
         sender.send(message)
     except Exception:
         logger.exception("Authentication email delivery failed")
+        return False
+    return True
+
+
+def _deliver_auth_email(
+    db: Session,
+    token: EmailVerificationToken | PasswordResetToken,
+    sender: EmailSender,
+    message: EmailMessage,
+) -> None:
+    if _send_email_safely(sender, message):
+        return
+
+    # Do not leave a token usable when delivery did not succeed.
+    db.delete(token)
+    db.commit()
 
 
 def register_user(db: Session, data: RegisterRequest) -> User:
@@ -113,7 +129,9 @@ def request_email_verification(
     )
     db.add(token)
     db.commit()
-    _send_email_safely(
+    _deliver_auth_email(
+        db,
+        token,
         sender,
         EmailMessage(
             recipient=user.email,
@@ -168,16 +186,17 @@ def request_password_reset(
         existing.used_at = now
 
     raw_token, token_hash = _new_token()
-    db.add(
-        PasswordResetToken(
-            user_id=user.id,
-            token_hash=token_hash,
-            expires_at=now
-            + timedelta(minutes=get_settings().password_reset_expire_minutes),
-        )
+    token = PasswordResetToken(
+        user_id=user.id,
+        token_hash=token_hash,
+        expires_at=now
+        + timedelta(minutes=get_settings().password_reset_expire_minutes),
     )
+    db.add(token)
     db.commit()
-    _send_email_safely(
+    _deliver_auth_email(
+        db,
+        token,
         sender,
         EmailMessage(
             recipient=user.email,

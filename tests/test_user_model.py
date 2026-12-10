@@ -91,6 +91,7 @@ def test_updated_at_changes_when_user_is_updated(db_session):
     user.full_name = "Timestamp User Updated"
     db_session.commit()
     db_session.refresh(user)
+    
 
     assert user.created_at == created_at
     assert user.updated_at > original_updated_at
